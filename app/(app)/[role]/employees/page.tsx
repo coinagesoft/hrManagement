@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Pencil, Plus, Search, UserMinus, UserPlus, Users, Loader2, Mail, Copy, Check, Paperclip, AlertCircle, Calendar } from "lucide-react";
+import { Pencil, Plus, Search, UserMinus, UserPlus, Users, Loader2, Mail, Copy, Check, Paperclip, AlertCircle, Calendar, ClipboardList, X } from "lucide-react";
 import { Avatar, Badge, Btn, Card, Empty, PageHeader, StatusBadge, Table, Td, Th, CoinHRLoader, SectionLoader } from "@/components/ui";
 import { Field, Modal, inputCls, useToast } from "@/components/interactive";
+import OnboardingForm from "@/components/OnboardingForm";
+import type { OnboardingData } from "@/lib/onboarding";
 import { DEPARTMENTS } from "@/lib/mock";
 import { useRole } from "@/lib/role";
 import { fmtDate } from "@/lib/dates";
@@ -32,6 +34,7 @@ interface EmployeeItem {
   title: string;
   role: "ADMIN" | "HR" | "EMPLOYEE";
   status: "Active" | "Inactive" | "Pending";
+  onboardingStatus?: "Pending" | "Submitted" | "Verified" | "Rejected";
   deactivationDate?: string | null;
   inviteToken?: string | null;
   joined: string;
@@ -70,6 +73,54 @@ export default function EmployeesPage() {
   }>({});
   const [resendingId, setResendingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Onboarding Popup Modal state
+  const [onbModalEmp, setOnbModalEmp] = useState<EmployeeItem | null>(null);
+  const [onbLoading, setOnbLoading] = useState(false);
+  const [onbPayload, setOnbPayload] = useState<{ employee: any; onboarding: OnboardingData } | null>(null);
+
+  const openOnboardingModal = async (p: EmployeeItem) => {
+    setOnbModalEmp(p);
+    setOnbLoading(true);
+    setOnbPayload(null);
+    try {
+      const res = await fetch(`/api/hr/onboarding?userId=${p.id}&_t=${Date.now()}`, { cache: "no-store" });
+      const json = await res.json();
+      if (json?.success) {
+        setOnbPayload({ employee: json.employee, onboarding: json.onboarding });
+      } else {
+        toast(json?.error || "Failed to load onboarding form");
+      }
+    } catch {
+      toast("Failed to load onboarding form");
+    } finally {
+      setOnbLoading(false);
+    }
+  };
+
+  const downloadOnboardingExcel = async (p: EmployeeItem) => {
+    try {
+      const token = typeof window !== "undefined" ? localStorage.getItem("auth_token") : null;
+      const res = await fetch(`/api/hr/onboarding/export?userId=${p.id}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error("Failed to export Excel");
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const safeName = (p.name || "employee").replace(/[^a-zA-Z0-9_-]/g, "_");
+      const safeCode = (p.code || p.id).replace(/[^a-zA-Z0-9_-]/g, "_");
+      a.download = `onboarding_${safeCode}_${safeName}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast("Excel downloaded");
+    } catch (err: any) {
+      toast(err.message || "Excel download failed");
+    }
+  };
 
   // Pagination
   const [page, setPage] = useState(1);
@@ -418,6 +469,7 @@ export default function EmployeesPage() {
                 <Th>Role</Th>
                 <Th>Joined</Th>
                 <Th>Status</Th>
+                <Th>Onboarding</Th>
                 <Th />
               </tr>
             </thead>
@@ -471,6 +523,29 @@ export default function EmployeesPage() {
                         </div>
                       ) : (
                         <StatusBadge s={p.status} />
+                      )}
+                    </Td>
+                    <Td>
+                      {p.role === "EMPLOYEE" ? (
+                        <button
+                          type="button"
+                          onClick={() => openOnboardingModal(p)}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium border transition cursor-pointer ${
+                            p.onboardingStatus === "Verified"
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                              : p.onboardingStatus === "Submitted"
+                              ? "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
+                              : p.onboardingStatus === "Rejected"
+                              ? "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
+                              : "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                          }`}
+                          title="Click to view or edit onboarding form"
+                        >
+                          <ClipboardList className="h-3.5 w-3.5" />
+                          <span>{p.onboardingStatus || "Pending"}</span>
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-400">—</span>
                       )}
                     </Td>
                     <Td className="text-right">
@@ -817,6 +892,58 @@ export default function EmployeesPage() {
           </Field>
         </div>
       </Modal>
+
+      {/* Onboarding Popup Modal */}
+      {onbModalEmp && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 sm:items-center sm:p-4"
+          onClick={() => setOnbModalEmp(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Onboarding - ${onbModalEmp.name}`}
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[92vh] w-full max-w-5xl flex-col rounded-t-2xl bg-slate-50 shadow-xl sm:rounded-2xl overflow-hidden"
+          >
+            <div className="flex items-start justify-between border-b border-slate-200 bg-white px-6 py-4">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Onboarding Details — {onbModalEmp.name} ({onbModalEmp.code})
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Review submitted details, edit any field, verify &amp; lock, or download Excel.
+                </p>
+              </div>
+              <button
+                aria-label="Close"
+                onClick={() => setOnbModalEmp(null)}
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto p-6">
+              {onbLoading || !onbPayload ? (
+                <SectionLoader message="Loading employee onboarding form..." />
+              ) : (
+                <OnboardingForm
+                  key={`${onbPayload.employee.id}-${onbPayload.onboarding.status}-${onbPayload.onboarding.verifiedAt || ""}`}
+                  mode="hr"
+                  employee={onbPayload.employee}
+                  initialData={onbPayload.onboarding}
+                  onRefresh={async () => {
+                    await fetchEmployees();
+                    await openOnboardingModal(onbModalEmp);
+                  }}
+                  onDownloadExcel={() => downloadOnboardingExcel(onbModalEmp)}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

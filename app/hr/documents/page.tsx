@@ -23,10 +23,14 @@ import {
   FileCheck,
   Layers,
   Paperclip,
+  Send,
+  LayoutTemplate,
+  Mail,
 } from "lucide-react";
 import { Avatar, Badge, Btn, Card, PageHeader, SectionLoader, CoinHRLoader } from "@/components/ui";
 import { useToast } from "@/components/interactive";
 import InvitationDocumentsManager from "@/components/InvitationDocumentsManager";
+import DocumentTemplatesManager, { type DocumentTemplateItem } from "@/components/DocumentTemplatesManager";
 import {
   BreadcrumbNode,
   ExplorerAddressBar,
@@ -101,8 +105,8 @@ export default function DocumentsPage() {
   const [selectedEmployee, setSelectedEmployee] = useState<EmployeeOption | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
-  // Top level display mode: "folders" (Employee folders) vs "all_docs" (Global table) vs "invitation_docs" (Joining/Invitation Attachments)
-  const [hrViewTab, setHrViewTab] = useState<"folders" | "all_docs" | "invitation_docs">("folders");
+  // Top level display mode: "folders" (Employee folders) vs "all_docs" (Global table) vs "invitation_docs" vs "templates"
+  const [hrViewTab, setHrViewTab] = useState<"folders" | "all_docs" | "invitation_docs" | "templates">("folders");
 
   // Search & view mode
   const [searchQuery, setSearchQuery] = useState("");
@@ -128,6 +132,86 @@ export default function DocumentsPage() {
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadTargetDocId, setUploadTargetDocId] = useState<number | null>(null);
+
+  // Compose & Send Document from Template modal
+  const [showComposeModal, setShowComposeModal] = useState(false);
+  const [templatesList, setTemplatesList] = useState<DocumentTemplateItem[]>([]);
+  const [composeTargetUserId, setComposeTargetUserId] = useState<string>("");
+  const [composeRequestId, setComposeRequestId] = useState<number | null>(null);
+  const [composeTemplateId, setComposeTemplateId] = useState<string>("");
+  const [composeTitle, setComposeTitle] = useState("");
+  const [composeFolder, setComposeFolder] = useState("Letters & Requests");
+  const [composeContent, setComposeContent] = useState("");
+  const [composeSendEmail, setComposeSendEmail] = useState(true);
+  const [sendingComposed, setSendingComposed] = useState(false);
+
+  const fetchTemplatesList = async () => {
+    try {
+      const res = await fetch(`/api/hr/document-templates?_t=${Date.now()}`, { cache: "no-store" });
+      const json = await res.json();
+      if (json?.success) {
+        setTemplatesList(json.templates || []);
+      }
+    } catch {}
+  };
+
+  const openComposeModal = async (opts?: {
+    userId?: number | string;
+    requestId?: number | null;
+    title?: string;
+    folder?: string;
+    template?: DocumentTemplateItem;
+  }) => {
+    await fetchTemplatesList();
+    setComposeTargetUserId(String(opts?.userId || selectedEmployee?.id || employees[0]?.id || ""));
+    setComposeRequestId(opts?.requestId || null);
+    setComposeTitle(opts?.title || "");
+    setComposeFolder(opts?.folder || opts?.template?.category || "Letters & Requests");
+    if (opts?.template) {
+      setComposeTemplateId(String(opts.template.id));
+      setComposeContent(opts.template.defaultContent || "");
+    } else {
+      setComposeTemplateId("");
+      setComposeContent("");
+    }
+    setComposeSendEmail(true);
+    setShowComposeModal(true);
+  };
+
+  const handleSendFromTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!composeTargetUserId || !composeTitle.trim() || !composeContent.trim()) {
+      toast("Please select an employee, enter a document title, and type or paste the content.");
+      return;
+    }
+
+    setSendingComposed(true);
+    try {
+      const res = await fetch("/api/hr/documents/issue-from-template", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: Number(composeTargetUserId),
+          requestId: composeRequestId,
+          templateId: composeTemplateId ? Number(composeTemplateId) : null,
+          title: composeTitle.trim(),
+          folderCategory: composeFolder,
+          content: composeContent.trim(),
+          sendEmail: composeSendEmail,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to generate and send document");
+
+      toast(json.message || "Document sent to employee portal and email!");
+      setShowComposeModal(false);
+      await fetchDocs();
+    } catch (err: any) {
+      toast(err.message || "Failed to send document");
+    } finally {
+      setSendingComposed(false);
+    }
+  };
 
   const fetchDocs = async () => {
     try {
@@ -454,7 +538,14 @@ export default function DocumentsPage() {
         title="Document Management"
         sub="Browse employee documents in Windows folder structure or view all uploaded files stored in the database."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Btn
+              variant="outline"
+              icon={Send}
+              onClick={() => openComposeModal()}
+            >
+              Send from Template
+            </Btn>
             <Btn
               variant="outline"
               icon={Upload}
@@ -503,6 +594,16 @@ export default function DocumentsPage() {
             >
               <Paperclip className="w-4 h-4" /> Onboarding Documents
             </button>
+            <button
+              onClick={() => setHrViewTab("templates")}
+              className={`flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                hrViewTab === "templates"
+                  ? "bg-indigo-600 text-white shadow-2xs"
+                  : "bg-white text-indigo-700 hover:bg-indigo-50 border border-indigo-200"
+              }`}
+            >
+              <LayoutTemplate className="w-4 h-4" /> Templates &amp; Letterhead
+            </button>
           </div>
 
           <div className="text-xs text-slate-500">
@@ -512,7 +613,7 @@ export default function DocumentsPage() {
       )}
 
       {/* Pending Letter Requests Banner */}
-      {pendingLetterRequests.length > 0 && !selectedEmployee && hrViewTab !== "invitation_docs" && (
+      {pendingLetterRequests.length > 0 && !selectedEmployee && hrViewTab !== "invitation_docs" && hrViewTab !== "templates" && (
         <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 shadow-2xs">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
@@ -524,17 +625,17 @@ export default function DocumentsPage() {
               </h4>
             </div>
             <span className="text-[11px] text-amber-700">
-              Upload the signed letter file to save in database and deliver to the employee's Letters folder
+              Send on company letterhead (Portal + Email) or upload a signed file
             </span>
           </div>
 
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {pendingLetterRequests.slice(0, 3).map((d) => (
+            {pendingLetterRequests.slice(0, 6).map((d) => (
               <div
                 key={d.id}
-                className="flex items-center justify-between rounded-lg border border-amber-200 bg-white p-3 shadow-2xs"
+                className="flex items-center justify-between rounded-lg border border-amber-200 bg-white p-3 shadow-2xs gap-2"
               >
-                <div className="min-w-0 pr-2">
+                <div className="min-w-0 pr-1">
                   <p className="font-medium text-slate-800 text-xs truncate">
                     {d.kind}
                   </p>
@@ -542,20 +643,41 @@ export default function DocumentsPage() {
                     {d.employeeName} ({d.employeeCode}) · {d.date}
                   </p>
                 </div>
-                <button
-                  onClick={() => triggerFulfillUpload(d.id)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-600 px-2.5 py-1 text-xs font-medium text-white shadow-xs hover:bg-amber-700 transition"
-                >
-                  <Upload className="w-3 h-3" /> Upload
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={() =>
+                      openComposeModal({
+                        userId: d.userId,
+                        requestId: d.id,
+                        title: d.kind,
+                        folder: d.folderCategory || "Letters & Requests",
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white shadow-xs hover:bg-indigo-700 transition"
+                    title="Select template, paste details, and send via Portal & Email"
+                  >
+                    <Send className="w-3 h-3" /> Template
+                  </button>
+                  <button
+                    onClick={() => triggerFulfillUpload(d.id)}
+                    className="inline-flex items-center gap-1 rounded bg-amber-600 px-2.5 py-1 text-xs font-medium text-white shadow-xs hover:bg-amber-700 transition"
+                  >
+                    <Upload className="w-3 h-3" /> Upload
+                  </button>
+                </div>
               </div>
             ))}
           </div>
         </div>
       )}
 
-      {/* IF INVITATION DOCUMENTS TAB IS SELECTED */}
-      {!selectedEmployee && hrViewTab === "invitation_docs" ? (
+      {/* IF TEMPLATES TAB IS SELECTED */}
+      {!selectedEmployee && hrViewTab === "templates" ? (
+        <DocumentTemplatesManager
+          employees={employees}
+          onOpenCompose={(tpl) => openComposeModal({ template: tpl })}
+        />
+      ) : !selectedEmployee && hrViewTab === "invitation_docs" ? (
         <InvitationDocumentsManager />
       ) : !selectedEmployee && hrViewTab === "all_docs" ? (
         <Card title="All Uploaded Documents in Company" flush>
@@ -1268,6 +1390,154 @@ export default function DocumentsPage() {
                 Close
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Compose & Send Document from Template Modal */}
+      {showComposeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto">
+            <h3 className="text-lg font-semibold text-slate-900 mb-1">
+              Compose &amp; Send Document on Letterhead
+            </h3>
+            <p className="text-xs text-slate-500 mb-4">
+              Select a company letterhead template, paste or type the document content, and send it directly to the employee&apos;s portal and registered email.
+            </p>
+
+            <form onSubmit={handleSendFromTemplate} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="text-xs font-medium text-slate-700 mb-1 block">
+                    Recipient Employee *
+                  </label>
+                  <select
+                    className="field text-xs"
+                    value={composeTargetUserId}
+                    onChange={(e) => setComposeTargetUserId(e.target.value)}
+                    disabled={!!composeRequestId}
+                  >
+                    {employees.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.name} ({e.code}) - {e.department}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-slate-700 mb-1 block">
+                    Company Letterhead Template
+                  </label>
+                  <select
+                    className="field text-xs"
+                    value={composeTemplateId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setComposeTemplateId(val);
+                      const found = templatesList.find((t) => String(t.id) === val);
+                      if (found && !composeContent.trim() && found.defaultContent) {
+                        setComposeContent(found.defaultContent);
+                      }
+                    }}
+                  >
+                    <option value="">Default Company Header (No Image)</option>
+                    {templatesList.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.fileType.toUpperCase()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="text-xs font-medium text-slate-700 mb-1 block">
+                    Document Title / Subject *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Experience Letter, Relieving Letter"
+                    className="field text-xs"
+                    value={composeTitle}
+                    onChange={(e) => setComposeTitle(e.target.value)}
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-slate-700 mb-1 block">
+                    Portal Folder
+                  </label>
+                  <select
+                    className="field text-xs"
+                    value={composeFolder}
+                    onChange={(e) => setComposeFolder(e.target.value)}
+                  >
+                    {STANDARD_CATEGORIES.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-700 mb-1 block">
+                  Document Content (Paste or Type) *
+                </label>
+                <textarea
+                  rows={8}
+                  required
+                  className="field text-xs font-sans leading-relaxed"
+                  placeholder="To Whomsoever It May Concern,&#10;&#10;This is to certify that [Employee Name] worked with us from [Start Date] to [End Date] as [Designation]..."
+                  value={composeContent}
+                  onChange={(e) => setComposeContent(e.target.value)}
+                />
+              </div>
+
+              <label className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={composeSendEmail}
+                  onChange={(e) => setComposeSendEmail(e.target.checked)}
+                  className="h-4 w-4 accent-pine rounded"
+                />
+                <Mail className="h-4 w-4 text-slate-500 shrink-0" />
+                <span>
+                  Also send generated PDF as an email attachment to the employee&apos;s registered email address
+                </span>
+              </label>
+
+              <div className="mt-4 flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowComposeModal(false)}
+                  className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingComposed}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {sendingComposed ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Generating &amp; Sending...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Generate &amp; Send (Portal + Email)</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

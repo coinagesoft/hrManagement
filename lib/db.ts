@@ -14,16 +14,19 @@ const pool =
     password: process.env.DB_PASSWORD || 'kondoz-maxnob-1cuxxI',
     database: process.env.DB_NAME || 'u856729253_coinhr',
     waitForConnections: true,
-    connectionLimit: 10,
+    connectionLimit: 20,
     queueLimit: 0,
     connectTimeout: 10000,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000,
     dateStrings: true,
   });
 
 global._mysqlPool = pool;
 
 export async function query<T = any>(sql: string, params: any[] = []): Promise<T> {
-  const [results] = await pool.execute(sql, params);
+  // pool.query executes in 1 round-trip instead of 2-3 round-trips with COM_STMT_PREPARE
+  const [results] = await pool.query(sql, params);
   return results as T;
 }
 

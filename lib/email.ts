@@ -593,3 +593,99 @@ export async function sendRequestRejectedEmail({
   console.log(`[Email-Simulation] Rejection email to ${toEmail} for ${requestType} (${rejectionReason})`);
   return { success: true, mode: 'simulated' };
 }
+
+export interface SendEmployeeDocumentParams {
+  toEmail: string;
+  employeeName: string;
+  companyName: string;
+  documentTitle: string;
+  content?: string;
+  attachmentFilename: string;
+  attachmentBuffer: Buffer;
+  attachmentContentType?: string;
+}
+
+export async function sendEmployeeDocumentEmail({
+  toEmail,
+  employeeName,
+  companyName,
+  documentTitle,
+  content,
+  attachmentFilename,
+  attachmentBuffer,
+  attachmentContentType,
+}: SendEmployeeDocumentParams): Promise<{ success: boolean; mode: 'smtp' | 'simulated'; error?: string }> {
+  const mailer = getTransporter();
+
+  const escapedBody = content
+    ? content
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br/>')
+    : '';
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8">
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f4f5f7; margin: 0; padding: 20px; color: #172033; }
+          .container { max-width: 620px; margin: 0 auto; background: #ffffff; border-radius: 12px; overflow: hidden; border: 1px solid #e2e5eb; }
+          .header { background: #0f172a; padding: 24px 28px; color: #ffffff; }
+          .header h2 { margin: 0; font-size: 18px; font-weight: 600; }
+          .header p { margin: 4px 0 0; font-size: 12px; color: #cbd5e1; }
+          .content { padding: 28px; line-height: 1.65; font-size: 14px; color: #334155; }
+          .doc-box { margin: 20px 0; padding: 18px 20px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 13px; color: #1e293b; }
+          .footer { background: #f8fafc; padding: 14px 28px; text-align: center; font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h2>${documentTitle}</h2>
+            <p>${companyName} · Official HR Document</p>
+          </div>
+          <div class="content">
+            <p>Dear <strong>${employeeName}</strong>,</p>
+            <p>HR has issued your official <strong>${documentTitle}</strong>. Please find the document attached to this email and also available in your CoinHR Documents portal.</p>
+            ${escapedBody ? `<div class="doc-box">${escapedBody}</div>` : ''}
+            <p style="font-size: 12px; color: #64748b; margin-top: 20px;">
+              Attachment: <strong>${attachmentFilename}</strong>
+            </p>
+          </div>
+          <div class="footer">
+            &copy; ${new Date().getFullYear()} ${companyName} &middot; CoinHR Portal
+          </div>
+        </div>
+      </body>
+    </html>
+  `;
+
+  if (mailer && toEmail) {
+    try {
+      await mailer.transporter.sendMail({
+        from: mailer.from,
+        to: toEmail,
+        subject: `[${companyName}] ${documentTitle}`,
+        html: htmlContent,
+        attachments: [
+          {
+            filename: attachmentFilename,
+            content: attachmentBuffer,
+            contentType: attachmentContentType || 'application/pdf',
+          },
+        ],
+      });
+      console.log(`[Email] Document "${documentTitle}" sent to ${toEmail}`);
+      return { success: true, mode: 'smtp' };
+    } catch (err: any) {
+      console.error('[Email] Failed to send document email:', err.message);
+      return { success: false, mode: 'smtp', error: err.message };
+    }
+  }
+
+  console.log(`[Email-Simulation] Document "${documentTitle}" to ${toEmail} (${attachmentFilename})`);
+  return { success: true, mode: 'simulated' };
+}

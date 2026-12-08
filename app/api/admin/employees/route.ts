@@ -30,7 +30,8 @@ export async function GET(request: Request) {
 
     let sql = `
       SELECT id, company_id, employee_code, name, email, phone, role, department, title, status, joined_date, deactivation_date, created_at,
-             (SELECT token FROM invitations WHERE user_id = users.id AND status = 'Pending' ORDER BY id DESC LIMIT 1) AS invite_token
+             (SELECT token FROM invitations WHERE user_id = users.id AND status = 'Pending' ORDER BY id DESC LIMIT 1) AS invite_token,
+             (SELECT status FROM employee_onboarding WHERE user_id = users.id LIMIT 1) AS onboarding_status
       FROM users
       WHERE company_id = ?
     `;
@@ -82,6 +83,7 @@ export async function GET(request: Request) {
         title: u.title || (u.role === 'admin' ? 'Administrator' : u.role === 'hr' ? 'HR Manager' : 'Team Member'),
         role: (u.role || 'employee').toUpperCase() as 'ADMIN' | 'HR' | 'EMPLOYEE',
         status: effectiveStatus,
+        onboardingStatus: u.onboarding_status || 'Pending',
         deactivationDate: deactDate,
         inviteToken: u.invite_token || null,
         joined: u.joined_date ? new Date(u.joined_date).toISOString().split('T')[0] : '2026-01-01',

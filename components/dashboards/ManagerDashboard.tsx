@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { Check, House, UserCheck, Users, UserX, X, Loader2, CheckCircle2, Banknote, Layers } from "lucide-react";
 import { Avatar, Badge, Btn, Card, CardHeader, PageHeader, StatCard, StatusBadge, CoinHRLoader, SectionLoader } from "@/components/ui";
 import { Field, Modal, inputCls, useToast } from "@/components/interactive";
+import { BirthdayHomeSection } from "@/components/BirthdayWidgets";
 import { useRole } from "@/lib/role";
 import { fmtShort } from "@/lib/dates";
 import AttendanceAnalytics, {
@@ -122,7 +123,7 @@ export default function ManagerDashboard() {
   return (
     <>
       <PageHeader
-        title={`Dashboard · ${data?.company.name || "Company Overview"}`}
+        title="Dashboard"
         desc="Live team overview, attendance status, and pending approvals."
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -187,6 +188,10 @@ export default function ManagerDashboard() {
           </Link>
         </div>
       )}
+
+      <div className="mb-6">
+        <BirthdayHomeSection variant="banner" />
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Link href={`/${role}/employees`} className="block transition hover:opacity-95">
@@ -322,6 +327,8 @@ export default function ManagerDashboard() {
           fallbackWeekSummary={week}
         />
       </div>
+
+      <BirthdayHomeSection variant="list" />
 
       {/* Reject Reason Modal Popup */}
       <Modal

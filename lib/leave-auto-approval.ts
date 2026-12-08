@@ -1,7 +1,18 @@
 import { query } from '@/lib/db';
 import { sendLeaveAutoApprovedEmail } from '@/lib/email';
 
+const autoApprovalLastRun = new Map<string, number>();
+const AUTO_APPROVAL_TTL_MS = 3 * 60 * 1000; // 3 minutes
+
 export async function processLeaveAutoApprovals(targetCompanyId?: number | null): Promise<number> {
+  const cacheKey = String(targetCompanyId ?? 'all');
+  const now = Date.now();
+  const lastRun = autoApprovalLastRun.get(cacheKey);
+  if (lastRun && now - lastRun < AUTO_APPROVAL_TTL_MS) {
+    return 0;
+  }
+  autoApprovalLastRun.set(cacheKey, now);
+
   let approvedCount = 0;
   try {
     let sql = `

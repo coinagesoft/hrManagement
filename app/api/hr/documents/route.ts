@@ -3,6 +3,34 @@ import fs from 'fs';
 import path from 'path';
 import { getSessionUser } from '@/lib/auth';
 import { query } from '@/lib/db';
+import { sendEmployeeDocumentEmail } from '@/lib/email';
+
+function loadDocumentBuffer(fileUrl?: string | null): Buffer | null {
+  if (!fileUrl) return null;
+  try {
+    if (fileUrl.startsWith('data:')) {
+      const match = fileUrl.match(/^data:[^;]+;base64,(.+)$/);
+      return match ? Buffer.from(match[1], 'base64') : null;
+    }
+    if (fileUrl.startsWith('/')) {
+      const fullPath = path.join(process.cwd(), 'public', fileUrl.replace(/^\/+/, ''));
+      if (fs.existsSync(fullPath)) return fs.readFileSync(fullPath);
+    }
+  } catch (err) {
+    console.error('Failed to read document buffer for email:', err);
+  }
+  return null;
+}
+
+function getContentType(fileName?: string | null): string {
+  const ext = (fileName || '').split('.').pop()?.toLowerCase();
+  if (ext === 'pdf') return 'application/pdf';
+  if (ext === 'png') return 'image/png';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'docx') return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (ext === 'xlsx') return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  return 'application/octet-stream';
+}
 
 function saveBase64ToPublic(fileName: string, base64Url: string): string {
   try {
@@ -187,11 +215,39 @@ export async function POST(req: Request) {
       [companyId, session?.id || null, userName, `${requestedBy === 'employee' ? 'Uploaded/Requested' : 'Added'} ${kind} for user ID ${userId}`]
     );
 
+    // If HR/Admin uploaded/issued a file to an employee, email it with the file attached
+    let emailSent = false;
+    if (requestedBy !== 'employee' && publicFileUrl) {
+      const buf = loadDocumentBuffer(publicFileUrl);
+      if (buf) {
+        const [emp] = await query<any[]>(
+          `SELECT u.name, u.email, c.name AS company_name
+           FROM users u LEFT JOIN companies c ON u.company_id = c.id
+           WHERE u.id = ? LIMIT 1`,
+          [userId]
+        );
+        if (emp?.email) {
+          const emailRes = await sendEmployeeDocumentEmail({
+            toEmail: emp.email,
+            employeeName: emp.name,
+            companyName: emp.company_name || session?.companyName || 'Company',
+            documentTitle: kind,
+            content: note || `Please find your ${kind} attached.`,
+            attachmentFilename: fileName || `${kind}.pdf`,
+            attachmentBuffer: buf,
+            attachmentContentType: getContentType(fileName),
+          });
+          emailSent = emailRes.success;
+        }
+      }
+    }
+
     return NextResponse.json({
       success: true,
-      message: 'Document record created successfully',
+      message: emailSent ? 'Document saved and emailed with attachment to employee' : 'Document record created successfully',
       id: result.insertId,
       fileUrl: publicFileUrl,
+      emailSent,
     });
   } catch (error: any) {
     console.error('Documents POST error:', error);
@@ -245,12 +301,13 @@ export async function PATCH(req: Request) {
       updates.push('file_type = ?');
       params.push(fileType);
     }
+    let savedPublicFileUrl: string | null = null;
     if (fileUrl !== undefined) {
-      const publicFileUrl = fileUrl && String(fileUrl).startsWith('data:')
+      savedPublicFileUrl = fileUrl && String(fileUrl).startsWith('data:')
         ? saveBase64ToPublic(fileName || 'document.pdf', fileUrl)
         : fileUrl;
       updates.push('file_url = ?');
-      params.push(publicFileUrl);
+      params.push(savedPublicFileUrl);
     }
     if (folderCategory !== undefined) {
       updates.push('folder_category = ?');
@@ -272,7 +329,38 @@ export async function PATCH(req: Request) {
       WHERE id = ? AND company_id = ?
     `, params);
 
-    return NextResponse.json({ success: true, message: 'Document updated successfully' });
+    // If HR issued a document file (e.g. fulfilling a letter request), email it with attachment
+    let emailSent = false;
+    if (status === 'Issued' && (savedPublicFileUrl || fileUrl)) {
+      const [docRow] = await query<any[]>(
+        `SELECT d.kind, d.file_name, d.file_url, d.note, u.name AS employee_name, u.email AS employee_email, c.name AS company_name
+         FROM documents d
+         JOIN users u ON d.user_id = u.id
+         LEFT JOIN companies c ON d.company_id = c.id
+         WHERE d.id = ? AND d.company_id = ? LIMIT 1`,
+        [id, companyId]
+      );
+      const buf = loadDocumentBuffer(docRow?.file_url || savedPublicFileUrl);
+      if (docRow?.employee_email && buf) {
+        const emailRes = await sendEmployeeDocumentEmail({
+          toEmail: docRow.employee_email,
+          employeeName: docRow.employee_name,
+          companyName: docRow.company_name || session?.companyName || 'Company',
+          documentTitle: docRow.kind,
+          content: docRow.note || `Your requested ${docRow.kind} has been issued and is attached.`,
+          attachmentFilename: docRow.file_name || `${docRow.kind}.pdf`,
+          attachmentBuffer: buf,
+          attachmentContentType: getContentType(docRow.file_name),
+        });
+        emailSent = emailRes.success;
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: emailSent ? 'Document issued and emailed with attachment' : 'Document updated successfully',
+      emailSent,
+    });
   } catch (error: any) {
     console.error('Documents PATCH error:', error);
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });

@@ -12,9 +12,13 @@ export async function GET(req: Request) {
 
     // Refresh user state from database
     const users = await query<any[]>(
-      `SELECT u.id, u.company_id, u.employee_code, u.name, u.email, u.role, u.department, u.title, u.phone, u.status, u.deactivation_date, c.name AS company_name
+      `SELECT u.id, u.company_id, u.employee_code, u.name, u.email, u.role, u.department, u.title, u.phone, u.status, u.deactivation_date,
+              COALESCE(u.avatar_url, o.photo_url) AS avatar_url,
+              COALESCE(u.date_of_birth, o.date_of_birth) AS date_of_birth,
+              c.name AS company_name
        FROM users u
        LEFT JOIN companies c ON u.company_id = c.id
+       LEFT JOIN employee_onboarding o ON u.id = o.user_id
        WHERE u.id = ?
        LIMIT 1`,
       [session.id]
@@ -45,6 +49,8 @@ export async function GET(req: Request) {
         department: u.department,
         title: u.title,
         phone: u.phone,
+        avatarUrl: u.avatar_url || null,
+        dateOfBirth: u.date_of_birth ? String(u.date_of_birth).split('T')[0] : null,
       },
     });
   } catch (err: any) {

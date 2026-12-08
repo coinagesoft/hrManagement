@@ -24,119 +24,110 @@ export async function GET(request: Request) {
       companyId = defaultComps[0]?.id || 1;
     }
 
-    // 1. Company name & details
-    const [compRows] = await query<any[]>(
-      'SELECT id, name, code FROM companies WHERE id = ? LIMIT 1',
-      [companyId]
-    );
-    const company = compRows || { id: companyId, name: 'Acme Technologies', code: 'ACM' };
-
-    // 2. Headcount
     const istToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-    const [counts] = await query<any[]>(`
-      SELECT 
-        COUNT(*) AS total,
-        COALESCE(SUM(CASE WHEN status = 'Active' AND (deactivation_date IS NULL OR ? < deactivation_date) THEN 1 ELSE 0 END), 0) AS active,
-        COALESCE(SUM(CASE WHEN status = 'Inactive' OR (deactivation_date IS NOT NULL AND ? >= deactivation_date) THEN 1 ELSE 0 END), 0) AS inactive
-      FROM users
-      WHERE company_id = ?
-    `, [istToday, istToday, companyId]);
-
-    const activeEmployees = Number(counts?.active || 0);
-
-    // 3. Today's attendance
     const todayStr = new Date().toISOString().split('T')[0];
-    const todayAtt = await query<any[]>(`
-      SELECT a.*, u.name, u.department AS dept, u.title
-      FROM attendance a
-      JOIN users u ON a.user_id = u.id
-      WHERE a.company_id = ? AND a.date = ?
-    `, [companyId, todayStr]);
+    const { searchParams } = new URL(request.url);
+    const weekOffset = parseInt(searchParams.get('weekOffset') || '0', 10);
+    const monthQuery = searchParams.get('month') || '2026-11';
+
+    // Run all independent dashboard queries in parallel (1 RTT instead of 11 sequential RTTs)
+    const [
+      compRowsArr,
+      countsArr,
+      todayAtt,
+      pendingLeaves,
+      allCompanyHolidays,
+      pendingWfh,
+      holidays,
+      activeUserRows,
+      attRecords,
+      approvedLeaves,
+      approvedWfhs,
+    ] = await Promise.all([
+      query<any[]>('SELECT id, name, code FROM companies WHERE id = ? LIMIT 1', [companyId]),
+      query<any[]>(`
+        SELECT 
+          COUNT(*) AS total,
+          COALESCE(SUM(CASE WHEN status = 'Active' AND (deactivation_date IS NULL OR ? < deactivation_date) THEN 1 ELSE 0 END), 0) AS active,
+          COALESCE(SUM(CASE WHEN status = 'Inactive' OR (deactivation_date IS NOT NULL AND ? >= deactivation_date) THEN 1 ELSE 0 END), 0) AS inactive
+        FROM users
+        WHERE company_id = ?
+      `, [istToday, istToday, companyId]),
+      query<any[]>(`
+        SELECT a.*, u.name, u.department AS dept, u.title
+        FROM attendance a
+        JOIN users u ON a.user_id = u.id
+        WHERE a.company_id = ? AND a.date = ?
+      `, [companyId, todayStr]),
+      query<any[]>(`
+        SELECT lr.id, lr.leave_type AS type, 
+               DATE_FORMAT(lr.start_date, '%Y-%m-%d') AS \`from\`, 
+               DATE_FORMAT(lr.end_date, '%Y-%m-%d') AS \`to\`,
+               lr.days_count AS days, lr.reason, lr.status, lr.created_at,
+               u.id AS user_id, u.name AS who, u.department AS dept, u.title
+        FROM leave_requests lr
+        JOIN users u ON lr.user_id = u.id
+        WHERE lr.company_id = ? AND lr.status = 'Pending'
+        ORDER BY lr.created_at DESC
+      `, [companyId]),
+      query<any[]>(`
+        SELECT id, name, DATE_FORMAT(date, '%Y-%m-%d') AS date, kind
+        FROM holidays
+        WHERE (company_id = ? OR company_id IS NULL)
+        ORDER BY date ASC
+      `, [companyId]),
+      query<any[]>(`
+        SELECT wr.id, wr.date, wr.reason, wr.status, wr.created_at,
+               u.id AS user_id, u.name AS who, u.department AS dept, u.title
+        FROM wfh_requests wr
+        JOIN users u ON wr.user_id = u.id
+        WHERE wr.company_id = ? AND wr.status = 'Pending'
+        ORDER BY wr.created_at DESC
+      `, [companyId]),
+      query<any[]>(`
+        SELECT id, name, date, kind
+        FROM holidays
+        WHERE (company_id = ? OR company_id IS NULL) AND date >= CURDATE()
+        ORDER BY date ASC
+        LIMIT 4
+      `, [companyId]),
+      query<any[]>(`
+        SELECT id, employee_code, name, department AS dept, title
+        FROM users
+        WHERE company_id = ? AND status = 'Active' AND role != 'super'
+        ORDER BY name ASC
+      `, [companyId]),
+      query<any[]>(`
+        SELECT user_id, DATE_FORMAT(date, '%Y-%m-%d') AS date, status, mode
+        FROM attendance
+        WHERE company_id = ? AND date >= '2026-10-01' AND date <= '2026-12-31'
+      `, [companyId]),
+      query<any[]>(`
+        SELECT user_id, DATE_FORMAT(start_date, '%Y-%m-%d') AS start_date, DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date, leave_type
+        FROM leave_requests
+        WHERE company_id = ? AND status = 'Approved'
+      `, [companyId]),
+      query<any[]>(`
+        SELECT user_id, DATE_FORMAT(date, '%Y-%m-%d') AS date
+        FROM wfh_requests
+        WHERE company_id = ? AND status = 'Approved'
+      `, [companyId]),
+    ]);
+
+    const company = compRowsArr[0] || { id: companyId, name: 'Acme Technologies', code: 'ACM' };
+    const counts = countsArr[0];
+    const activeEmployees = Number(counts?.active || 0);
 
     const presentCount = todayAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;
     const wfhCount = todayAtt.filter((a) => a.mode === 'WFH').length;
     const onLeaveToday = todayAtt.filter((a) => a.status === 'On leave');
     const absentCount = todayAtt.filter((a) => a.status === 'Absent').length;
 
-    // 4. Pending Leave requests
-    const pendingLeaves = await query<any[]>(`
-      SELECT lr.id, lr.leave_type AS type, 
-             DATE_FORMAT(lr.start_date, '%Y-%m-%d') AS \`from\`, 
-             DATE_FORMAT(lr.end_date, '%Y-%m-%d') AS \`to\`,
-             lr.days_count AS days, lr.reason, lr.status, lr.created_at,
-             u.id AS user_id, u.name AS who, u.department AS dept, u.title
-      FROM leave_requests lr
-      JOIN users u ON lr.user_id = u.id
-      WHERE lr.company_id = ? AND lr.status = 'Pending'
-      ORDER BY lr.created_at DESC
-    `, [companyId]);
-
-    // Fetch company holidays for sandwich check
-    const allCompanyHolidays = await query<any[]>(`
-      SELECT id, name, DATE_FORMAT(date, '%Y-%m-%d') AS date, kind
-      FROM holidays
-      WHERE (company_id = ? OR company_id IS NULL)
-      ORDER BY date ASC
-    `, [companyId]);
     const { dateMap: dashSandwichMap } = calculateSandwichBlocks(
       allCompanyHolidays.map((h) => ({ name: h.name, date: String(h.date) }))
     );
 
-    // 5. Pending WFH requests
-    const pendingWfh = await query<any[]>(`
-      SELECT wr.id, wr.date, wr.reason, wr.status, wr.created_at,
-             u.id AS user_id, u.name AS who, u.department AS dept, u.title
-      FROM wfh_requests wr
-      JOIN users u ON wr.user_id = u.id
-      WHERE wr.company_id = ? AND wr.status = 'Pending'
-      ORDER BY wr.created_at DESC
-    `, [companyId]);
-
-    // 6. Upcoming holidays
-    const holidays = await query<any[]>(`
-      SELECT id, name, date, kind
-      FROM holidays
-      WHERE (company_id = ? OR company_id IS NULL) AND date >= CURDATE()
-      ORDER BY date ASC
-      LIMIT 4
-    `, [companyId]);
-
-    // Parse week offset and month query
-    const { searchParams } = new URL(request.url);
-    const weekOffset = parseInt(searchParams.get('weekOffset') || '0', 10);
-    const monthQuery = searchParams.get('month') || '2026-11';
-
-    // 7. Comprehensive Attendance Analytics (Week-wise, Month-wise, Employee-wise)
-    const activeUserRows = await query<any[]>(`
-      SELECT id, employee_code, name, department AS dept, title
-      FROM users
-      WHERE company_id = ? AND status = 'Active' AND role != 'super'
-      ORDER BY name ASC
-    `, [companyId]);
-
-    const attRecords = await query<any[]>(`
-      SELECT user_id, DATE_FORMAT(date, '%Y-%m-%d') AS date, status, mode
-      FROM attendance
-      WHERE company_id = ? AND date >= '2026-10-01' AND date <= '2026-12-31'
-    `, [companyId]);
-
-    const approvedLeaves = await query<any[]>(`
-      SELECT user_id, DATE_FORMAT(start_date, '%Y-%m-%d') AS start_date, DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date, leave_type
-      FROM leave_requests
-      WHERE company_id = ? AND status = 'Approved'
-    `, [companyId]);
-
-    const approvedWfhs = await query<any[]>(`
-      SELECT user_id, DATE_FORMAT(date, '%Y-%m-%d') AS date
-      FROM wfh_requests
-      WHERE company_id = ? AND status = 'Approved'
-    `, [companyId]);
-
-    const allHolidaysList = await query<any[]>(`
-      SELECT DATE_FORMAT(date, '%Y-%m-%d') AS date, name
-      FROM holidays
-      WHERE (company_id = ? OR company_id IS NULL)
-    `, [companyId]);
+    const allHolidaysList = allCompanyHolidays;
 
     const holidayMap = new Map<string, string>();
     allHolidaysList.forEach((h) => holidayMap.set(String(h.date), h.name));

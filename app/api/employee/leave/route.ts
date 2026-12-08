@@ -16,16 +16,38 @@ export async function GET(req: Request) {
     const userId = session.id;
     const companyId = session.companyId;
 
-    // Process any pending leaves meeting the 48-hour auto-approval criteria
-    await processLeaveAutoApprovals(companyId);
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1; // 1-12
+    const currentYear = now.getFullYear();
 
-    // 1. Fetch company leave types
-    let leaveTypes = await query<any[]>(`
-      SELECT id, name, code, description, type_category, cycle_months, quota_per_cycle, carry_forward, max_carry_forward
-      FROM leave_types
-      WHERE company_id = ? AND is_active = 1
-      ORDER BY id ASC
-    `, [companyId]);
+    // Run auto-approval (throttled) and all 4 read queries in parallel
+    let [_, leaveTypes, usedLeavesRows, leaves, wfh] = await Promise.all([
+      processLeaveAutoApprovals(companyId),
+      query<any[]>(`
+        SELECT id, name, code, description, type_category, cycle_months, quota_per_cycle, carry_forward, max_carry_forward
+        FROM leave_types
+        WHERE company_id = ? AND is_active = 1
+        ORDER BY id ASC
+      `, [companyId]),
+      query<any[]>(`
+        SELECT leave_type, MONTH(start_date) AS m, COALESCE(SUM(days_count), 0) AS used_days
+        FROM leave_requests
+        WHERE company_id = ? AND user_id = ? AND status = 'Approved' AND YEAR(start_date) = ?
+        GROUP BY leave_type, MONTH(start_date)
+      `, [companyId, userId, currentYear]),
+      query<any[]>(`
+        SELECT id, leave_type AS type, start_date, end_date, days_count AS days, reason, rejection_reason, status, created_at
+        FROM leave_requests
+        WHERE company_id = ? AND user_id = ?
+        ORDER BY start_date DESC
+      `, [companyId, userId]),
+      query<any[]>(`
+        SELECT id, date AS start_date, date AS end_date, 1 AS days, reason, rejection_reason, status, created_at
+        FROM wfh_requests
+        WHERE company_id = ? AND user_id = ?
+        ORDER BY date DESC
+      `, [companyId, userId]),
+    ]);
 
     // Fallback seed if none exist
     if (!leaveTypes || leaveTypes.length === 0) {
@@ -44,18 +66,6 @@ export async function GET(req: Request) {
         ORDER BY id ASC
       `, [companyId]);
     }
-
-    const now = new Date();
-    const currentMonth = now.getMonth() + 1; // 1-12
-    const currentYear = now.getFullYear();
-
-    // 2. Used leaves breakdown by type and month
-    const usedLeavesRows = await query<any[]>(`
-      SELECT leave_type, MONTH(start_date) AS m, COALESCE(SUM(days_count), 0) AS used_days
-      FROM leave_requests
-      WHERE company_id = ? AND user_id = ? AND status = 'Approved' AND YEAR(start_date) = ?
-      GROUP BY leave_type, MONTH(start_date)
-    `, [companyId, userId, currentYear]);
 
     const balancesList: any[] = [];
     const balanceKeyed: Record<string, any> = {};
@@ -136,22 +146,6 @@ export async function GET(req: Request) {
         if (lt.code === 'SL' || lt.name.toLowerCase().includes('sick')) balanceKeyed['Sick'] = item;
       }
     }
-
-    // 3. Employee Leave Requests
-    const leaves = await query<any[]>(`
-      SELECT id, leave_type AS type, start_date, end_date, days_count AS days, reason, rejection_reason, status, created_at
-      FROM leave_requests
-      WHERE company_id = ? AND user_id = ?
-      ORDER BY start_date DESC
-    `, [companyId, userId]);
-
-    // 4. Employee WFH Requests
-    const wfh = await query<any[]>(`
-      SELECT id, date AS start_date, date AS end_date, 1 AS days, reason, rejection_reason, status, created_at
-      FROM wfh_requests
-      WHERE company_id = ? AND user_id = ?
-      ORDER BY date DESC
-    `, [companyId, userId]);
 
     const fmt = (d: any) => (d instanceof Date ? d.toISOString().split('T')[0] : String(d).split('T')[0]);
 

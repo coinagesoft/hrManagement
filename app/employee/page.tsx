@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { CheckCircle2, Clock, FileWarning, Loader2, LogIn, LogOut, Calendar, Wifi, WifiOff, House, AlertTriangle, XCircle } from "lucide-react";
 import { PageHeader, Card, Stat, Btn, SectionLoader } from "@/components/ui";
 import { Field, Modal, inputCls, useToast } from "@/components/interactive";
+import { BirthdayHomeSection } from "@/components/BirthdayWidgets";
 import { fmtINR } from "@/lib/dates";
 
 interface DashboardData {
@@ -101,6 +102,8 @@ interface DashboardData {
 export default function EmployeeHomePage() {
   const toast = useToast();
   const [data, setData] = useState<DashboardData | null>(null);
+  const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null);
+  const [onboardingRemarks, setOnboardingRemarks] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [clocking, setClocking] = useState(false);
   const [timeStr, setTimeStr] = useState("09:42");
@@ -110,10 +113,20 @@ export default function EmployeeHomePage() {
 
   const fetchDashboard = async () => {
     try {
-      const res = await fetch("/api/employee/dashboard");
+      const [res, onbRes] = await Promise.all([
+        fetch("/api/employee/dashboard"),
+        fetch("/api/employee/onboarding").catch(() => null),
+      ]);
       const json = await res.json();
       if (json?.success) {
         setData(json);
+      }
+      if (onbRes && onbRes.ok) {
+        const onbJson = await onbRes.json();
+        if (onbJson?.success && onbJson?.onboarding) {
+          setOnboardingStatus(onbJson.onboarding.status);
+          setOnboardingRemarks(onbJson.onboarding.hrRemarks || null);
+        }
       }
     } catch (err) {
       console.error("Failed to load employee dashboard:", err);
@@ -209,8 +222,48 @@ export default function EmployeeHomePage() {
     <>
       <PageHeader
         title={`Good day, ${user?.name?.split(" ")[0] || "Team Member"}`}
-        sub={`${user?.title} · ${user?.companyName}`}
+        sub={user?.title || ""}
       />
+
+      {/* Birthday Today / Within 2 Days Highlight */}
+      <BirthdayHomeSection variant="banner" />
+
+      {/* Onboarding Action Banner */}
+      {(onboardingStatus === "Pending" || onboardingStatus === "Rejected") && (
+        <div
+          className={`mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-xs shadow-2xs ${
+            onboardingStatus === "Rejected"
+              ? "border-rose-200 bg-rose-50 text-rose-900"
+              : "border-sky-200 bg-sky-50 text-sky-950"
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <FileWarning
+              className={`h-5 w-5 shrink-0 mt-0.5 ${
+                onboardingStatus === "Rejected" ? "text-rose-600" : "text-sky-600"
+              }`}
+            />
+            <div>
+              <p className="font-semibold text-sm">
+                {onboardingStatus === "Rejected"
+                  ? "Onboarding Updates Requested by HR"
+                  : "Complete Your Employee Onboarding Form"}
+              </p>
+              <p className="mt-0.5 opacity-90">
+                {onboardingStatus === "Rejected"
+                  ? onboardingRemarks || "Please review and update your onboarding details."
+                  : "Please submit your personal, family, address, KYC proofs, bank, and education details for HR verification."}
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/employee/onboarding"
+            className="rounded-lg bg-pine px-3.5 py-2 text-xs font-semibold text-white hover:opacity-95 transition"
+          >
+            {onboardingStatus === "Rejected" ? "Update Onboarding →" : "Fill Onboarding Form →"}
+          </Link>
+        </div>
+      )}
 
       {/* Monthly Salary Status Banner (1st of month cycle) */}
       {data?.salaryStatus?.pending && (
@@ -529,6 +582,9 @@ export default function EmployeeHomePage() {
           note={payslip ? `Paid on ${payslip.paidOn}` : "Processed monthly"}
         />
       </div>
+
+      {/* Upcoming Birthdays */}
+      <BirthdayHomeSection variant="list" />
 
       {/* Upcoming Holidays */}
       <Card title="Upcoming company holidays" className="mt-6">
